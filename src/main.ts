@@ -1,5 +1,9 @@
 import './lib/desktop'
 import './lib/theme'
+import '@fontsource-variable/manrope'
+import '@fontsource-variable/noto-sans-sc'
+import '@fontsource-variable/noto-serif-sc'
+import './lib/ripple'
 import './assets/app.css'
 
 import { createApp } from 'vue'
