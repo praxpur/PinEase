@@ -54,12 +54,14 @@ function workerHarness({failPose=[],failFace=[]}={}){
   const scope={postMessage:message=>posts.push(message)}
   const poseNose={...nose}
   const mockPose={detectForVideo:()=>({landmarks:[[poseNose]]}),close(){}}
-  const mockFace={detectForVideo:()=>({faceLandmarks:[face],faceBlendshapes:[{categories:[{categoryName:'eyeBlinkLeft',score:.8},{categoryName:'eyeBlinkRight',score:.9}]}],facialTransformationMatrixes:[matrix(10,5,-3)]}),close(){}}
+  const yawnFace=structuredClone(face)
+  yawnFace[13]={x:.5,y:.42}; yawnFace[14]={x:.5,y:.50}
+  const mockFace={detectForVideo:()=>({faceLandmarks:[yawnFace],faceBlendshapes:[{categories:[{categoryName:'eyeBlinkLeft',score:.8},{categoryName:'eyeBlinkRight',score:.9},{categoryName:'jawOpen',score:.8}]}],facialTransformationMatrixes:[matrix(10,5,-3)]}),close(){}}
   const sdk={FilesetResolver:{forVisionTasks:async()=>({wasmLoaderPath:'wasm.js'})},PoseLandmarker:{createFromOptions:async(_files,options)=>{const key=options.baseOptions.modelAssetPath.split('/').at(-1)+':'+options.baseOptions.delegate;attempts.push(key);if(failPose.includes(key))throw Error(key);return mockPose}},FaceLandmarker:{createFromOptions:async(_files,options)=>{faceAttempts.push(options);if(failFace.includes(options.baseOptions.delegate))throw Error('face');return mockFace}}}
   let source=readFileSync(new URL('../src/workers/vision.worker.ts',import.meta.url),'utf8').replace("await import(/* @vite-ignore */ files.wasmLoaderPath)","await Promise.resolve({default: () => {}})")
   const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
   const blink=moduleFor('../src/domain/blink.ts')
-  const modules={'@mediapipe/tasks-vision':sdk,'@/lib/head-pose':{readHeadPose},'@/lib/vision-options':{visionPlan},'@/domain/blink':blink}
+  const modules={'@mediapipe/tasks-vision':sdk,'@/lib/head-pose':{readHeadPose},'@/lib/vision-options':{visionPlan},'@/domain/blink':blink,'@/domain/yawn':moduleFor('../src/domain/yawn.ts')}
   vm.runInNewContext(code,{self:scope,exports:{},require:name=>modules[name]??require(name),performance:{now:()=>100},console:{warn(){},error(){}}})
   return{scope,posts,attempts,faceAttempts}
 }
@@ -80,4 +82,16 @@ test('worker: Lite fallback is explicit, strict Full does not silently use Lite,
   const bitmap={width:640,height:480,close(){}};await auto.scope.onmessage({data:{type:'frame',bitmap,timestamp:100}});assert.equal(auto.posts.at(-1).type,'frame')
   const strict=workerHarness({failPose:failures});await strict.scope.onmessage({data:{type:'init',assets:'http://localhost/',blink:false,preference:'full'}})
   assert.equal(strict.posts.at(-1).type,'error');assert.equal(strict.attempts.length,2);assert.equal(strict.attempts.some(v=>v.includes('lite')),false)
+})
+
+test('worker: yawns enable face expression scores independently of blink', async () => {
+  const w = workerHarness()
+  await w.scope.onmessage({ data: { type: 'init', assets: 'http://localhost/', blink: false, yawn: true } })
+  assert.equal(w.faceAttempts[0].outputFaceBlendshapes, true)
+  assert.equal(w.posts.at(-1).yawnAvailable, true)
+  const bitmap = { width: 640, height: 480, close() {} }
+  await w.scope.onmessage({ data: { type: 'frame', bitmap, timestamp: 100 } })
+  assert.equal(w.posts.at(-1).blink, null)
+  assert.equal(w.posts.at(-1).yawn.jawOpen, .8)
+  assert.ok(w.posts.at(-1).yawn.lipRatio > .28)
 })

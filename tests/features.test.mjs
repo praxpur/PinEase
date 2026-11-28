@@ -124,3 +124,34 @@ test('legacy sound preferences receive defaults and imported values are bounded'
   assert.equal(sanitizeSettings({soundVolume:NaN}).soundVolume,70)
   assert.equal(Object.hasOwn(sanitizeSettings({funEnabled:false}), 'funEnabled'),false)
 })
+
+const { YawnTracker, readYawnSignal } = await sourceModule('../src/domain/yawn.ts')
+
+test('yawn: requires mouth width, usable points and a finite jaw score', () => {
+  const lips = []
+  lips[61] = { x: .45, y: .45 }; lips[291] = { x: .55, y: .45 }
+  lips[13] = { x: .5, y: .42 }; lips[14] = { x: .5, y: .48 }
+  const categories = [{ categoryName: 'jawOpen', score: .72 }]
+  assert.ok(Math.abs(readYawnSignal(lips, categories, 640, 480).lipRatio - .45) < 1e-10)
+  assert.equal(readYawnSignal(lips, [], 640, 480), null)
+  lips[291].x = .46
+  assert.equal(readYawnSignal(lips, categories, 640, 480), null)
+})
+
+test('yawn: rejects short, interrupted and unarmed opening, counts one full cycle and expires it', () => {
+  const tracker = new YawnTracker()
+  const closed = { jawOpen: .1, lipRatio: .1 }
+  const open = { jawOpen: .8, lipRatio: .4 }
+  tracker.update(closed, 0)
+  tracker.update(open, 100)
+  assert.equal(tracker.update(closed, 250), false)
+  tracker.update(open, 400)
+  tracker.update(null, 800)
+  for (const time of [1000, 1200, 1400, 1600, 1800, 2000]) tracker.update(open, time)
+  assert.equal(tracker.update(closed, 2100), false)
+  for (const time of [2300, 2500, 2700, 2900, 3100, 3300]) tracker.update(open, time)
+  assert.equal(tracker.update(closed, 3400), true)
+  assert.equal(tracker.update(closed, 3600), false)
+  assert.equal(tracker.recentCount(3600), 1)
+  assert.equal(tracker.recentCount(303400), 0)
+})

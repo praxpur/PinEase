@@ -80,12 +80,12 @@ async function fullscreen() {
     </div>
   </div>
   <Transition name="toast">
-    <div v-if="store.toast" class="toast-message" :class="store.toast.kind" role="status" aria-live="polite"><Leaf :size="20" :stroke-width="1.75" /><div><strong>{{ store.toast.title }}</strong><p v-if="store.toast.message">{{ store.toast.message }}</p></div><button class="icon-button" aria-label="关闭提醒" @click="store.dismissToast"><X :size="16" /></button></div>
+    <div v-if="store.toast && !store.evaluationBlind" class="toast-message" :class="store.toast.kind" role="status" aria-live="polite"><Leaf :size="20" :stroke-width="1.75" /><div><strong>{{ store.toast.title }}</strong><p v-if="store.toast.message">{{ store.toast.message }}</p></div><button class="icon-button" aria-label="关闭提醒" @click="store.dismissToast"><X :size="16" /></button></div>
   </Transition>
   <AppDialog :open="privacy" title="隐私与数据" description="摄像头画面只在本机处理。" @update:open="privacy = $event">
     <div class="privacy-detail"><h3>画面与关键点</h3><p>摄像头画面和逐帧关键点只用于本机识别，不录制、不保存，也不会上传服务器。</p><h3>保存的内容</h3><p>参考坐姿的汇总参数、设置、状态区间和提醒记录保存在本机。清除应用数据会移除它们，可以先导出备份。</p><h3>运行方式</h3><p>{{ store.desktopRuntime ? 'Windows 应用最小化到托盘后仍可监测；电脑锁定或睡眠时暂停。' : '网页切换到后台会暂停并关闭摄像头，回到页面后需手动继续。' }}休息画面只作用于本应用，不会调节其他软件或系统亮度。</p><h3>声明</h3><p>PinEase 是人体工学习惯提醒工具，不用于医疗诊断。</p><h3>权限</h3><p>开始前需要你授权摄像头；暂停或结束监测会关闭设备。{{ store.desktopRuntime ? '桌面版提供应用内提醒。' : '声音和浏览器通知需要你自行开启。' }}</p></div>
   </AppDialog>
-  <AppDialog :open="store.restOpen" :title="restTitle" :description="store.restKind === 'posture' ? '放松肩膀，回到参考坐姿。坐姿恢复后，这个页面会自动关闭。' : '离开屏幕活动一下，看看远处。准备好后可以随时返回。'" @update:open="store.closeRest()">
+  <AppDialog :open="store.restOpen && !store.evaluationBlind" :title="restTitle" :description="store.restKind === 'posture' ? '放松肩膀，回到参考坐姿。坐姿恢复后，这个页面会自动关闭。' : '离开屏幕活动一下，看看远处。准备好后可以随时返回。'" @update:open="store.closeRest()">
     <div class="rest-content">
       <Leaf :size="36" :stroke-width="1.5" />
       <span class="rest-clock">{{ clock(store.restRemaining) }}</span>

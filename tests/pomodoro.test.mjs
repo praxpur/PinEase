@@ -16,7 +16,7 @@ function loadModule(file, mocks = {}, globals = {}) {
     const abs = path.resolve(root, target)
     if (cache.has(abs)) return cache.get(abs)
     const source = readFileSync(abs, 'utf8')
-      .replaceAll('import.meta.env.BASE_URL', JSON.stringify('/'))
+      .replaceAll('import.meta.env.BASE_URL', JSON.stringify('/')).replaceAll('import.meta.env.DEV', 'false')
       .replaceAll('import.meta.url', JSON.stringify('http://localhost/src/main.ts'))
     const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
     const exports = {}

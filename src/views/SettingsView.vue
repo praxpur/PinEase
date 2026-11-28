@@ -137,6 +137,7 @@ onBeforeUnmount(() => observer?.disconnect())
           <div class="setting-row"><div><strong>眨眼参考与护眼提醒</strong><p>需正面看清双眼；侧面可能不可用。切换会结束当前监测</p></div><AppSwitch :model-value="store.settings.blinkEnabled" label="眨眼参考与护眼提醒" @update:model-value="store.updateSettings({ blinkEnabled: $event })" /></div>
           <div class="setting-row"><div><strong>眨眼偏少自动开启护眼暖光</strong><p>检测到眨眼频率过低时，自动开启柔和暖色滤镜减轻视觉疲劳</p></div><AppSwitch :model-value="store.settings.eyeCareAuto" label="眨眼偏少自动开启护眼暖光" @update:model-value="store.updateSettings({ eyeCareAuto: $event })" /></div>
           <div class="setting-row"><div><strong>柔和护眼暖光滤镜</strong><p>当前状态：{{ store.eyeCareActive ? '已开启暖光保护' : '未开启' }}</p></div><button class="small-button" @click="store.toggleEyeCare()">{{ store.eyeCareActive ? '关闭护眼暖光' : '立即开启护眼' }}</button></div>
+          <div class="setting-row"><div><strong>哈欠检测与休息提醒</strong><p>近 5 分钟检测到 3 次哈欠时提示休息。切换会结束当前监测。</p></div><AppSwitch :model-value="store.settings.yawnEnabled" label="哈欠检测与休息提醒" @update:model-value="store.updateSettings({ yawnEnabled: $event })" /></div>
           <p v-if="store.settings.blinkEnabled" class="blink-diagnostics" role="status">{{ store.blinkAvailable ? store.phase === 'monitoring' ? store.blinkStatus : '开始监测并完成校准后统计' : '人脸模型将在开始真实监测时加载' }}<br />已识别 {{ store.blinkCount }} 次 · 最近一分钟有效观察 {{ store.blinkObservedSeconds }} 秒</p>
           </div>
         </section>

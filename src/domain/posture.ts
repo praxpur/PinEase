@@ -1,6 +1,7 @@
-import type { Calibration, Features, Landmark, Observation, Settings, TrackingSide, ViewMode } from './types'
+import type { Calibration, FaceSupportObservation, Features, Landmark, Observation, Settings, TrackingSide, ViewMode } from './types'
 
 export const POSTURE_FEATURE_VERSION = 2
+export const FACE_SUPPORT_REASON = '手托脸，试试放下手臂'
 
 const QUALITY = 0.55
 const degrees = (radians: number) => radians * 180 / Math.PI
@@ -11,6 +12,59 @@ function angle(lower: Landmark, upper: Landmark, width: number, height: number):
   const dx = (upper.x - lower.x) * width
   const dy = (lower.y - upper.y) * height
   return dy > 3 ? degrees(Math.atan2(dx, dy)) : null
+}
+
+const FACE_SUPPORT_HANDS = [
+  { elbow: 13, wrist: 15, fingers: [17, 19, 21] },
+  { elbow: 14, wrist: 16, fingers: [18, 20, 22] },
+] as const
+
+function observeFaceSupport(points: Landmark[], width: number, height: number): FaceSupportObservation {
+  const nose = points[0]
+  const mouth = [points[9], points[10]].filter(usable)
+  if (!usable(nose) || mouth.length === 0) return { status: 'unknown', landmarkScore: null }
+
+  const mouthY = mouth.reduce((sum, point) => sum + point.y, 0) / mouth.length
+  const faceHeight = (mouthY - nose.y) * height
+  if (faceHeight < Math.max(5, width * 0.008)) return { status: 'unknown', landmarkScore: null }
+
+  const mouthXs = mouth.map(point => point.x * width)
+  const left = Math.min(...mouthXs) - 1.05 * faceHeight
+  const right = Math.max(...mouthXs) + 1.05 * faceHeight
+  const top = nose.y * height + 0.35 * faceHeight
+  const bottom = mouthY * height + 1.25 * faceHeight
+  const faceQuality = Math.min(quality(nose), ...mouth.map(quality))
+
+  // Approximate a lower-cheek/jaw region in pixels and require an upward forearm.
+  const hands = FACE_SUPPORT_HANDS.map(({ elbow, wrist, fingers }): FaceSupportObservation => {
+    const wristPoint = points[wrist]
+    if (!usable(wristPoint)) return { status: 'unknown', landmarkScore: null }
+    const wristX = wristPoint.x * width
+    const wristY = wristPoint.y * height
+    const maxHandReach = 2.5 * faceHeight
+    if (wristX < left - maxHandReach || wristX > right + maxHandReach
+      || wristY < top - 0.35 * faceHeight || wristY > bottom + maxHandReach) {
+      return { status: 'normal', landmarkScore: Math.min(faceQuality, quality(wristPoint)) }
+    }
+    const elbowPoint = points[elbow]
+    const digits = fingers.map(index => points[index]).filter(usable)
+    if (!usable(elbowPoint) || digits.length === 0) return { status: 'unknown', landmarkScore: null }
+    const armQuality = Math.min(faceQuality, quality(wristPoint), quality(elbowPoint))
+    const supportsFace = (elbowPoint.y - wristPoint.y) * height >= 0.7 * faceHeight
+      && digits.find(point => {
+        const x = point.x * width
+        const y = point.y * height
+        return x >= left && x <= right && y >= top && y <= bottom
+          && y <= wristY + 0.35 * faceHeight && Math.hypot(x - wristX, y - wristY) <= maxHandReach
+      })
+    if (supportsFace) return { status: 'bad', landmarkScore: Math.min(armQuality, quality(supportsFace)) }
+    return { status: 'normal', landmarkScore: Math.min(armQuality, ...digits.map(quality)) }
+  })
+
+  const supporting = hands.filter(hand => hand.status === 'bad')
+  if (supporting.length) return { status: 'bad', landmarkScore: Math.max(...supporting.map(hand => hand.landmarkScore!)) }
+  if (hands.some(hand => hand.status === 'unknown')) return { status: 'unknown', landmarkScore: null }
+  return { status: 'normal', landmarkScore: Math.min(...hands.map(hand => hand.landmarkScore!)) }
 }
 
 export function observe(points: Landmark[], width: number, height: number, view: ViewMode, fixedSide?: TrackingSide): Observation {
@@ -89,7 +143,7 @@ export function observe(points: Landmark[], width: number, height: number, view:
     headShift: view === 'front' ? score(0, 11, 12) : undefined,
     proximity: view === 'front' ? score(11, 12) : undefined,
   }
-  return { valid: true, noPerson: false, reason: '', features, quality: q, channelQuality }
+  return { valid: true, noPerson: false, reason: '', features, quality: q, channelQuality, faceSupport: observeFaceSupport(points, width, height) }
 }
 
 export interface PostureChannel {
@@ -107,7 +161,7 @@ export interface PostureVerdict {
   reason: string
   deviation: number
   unknown?: boolean
-  channels: Record<'headPitch' | 'headTilt' | 'neckHeight' | 'neckAngle' | 'shoulderTilt' | 'headShift' | 'proximity', PostureChannel>
+  channels: Record<'headPitch' | 'headTilt' | 'neckHeight' | 'neckAngle' | 'shoulderTilt' | 'headShift' | 'proximity' | 'faceSupport', PostureChannel>
 }
 
 export function advancePostureHold(previous: { reason: string | null; since: number | null }, reason: string, now: number, holdSeconds: number, alreadyConfirmed: boolean) {
@@ -154,12 +208,14 @@ export function normalCoverage(channels: PostureVerdict['channels']): string {
   return `${head}范围未见持续偏离；${neckNote}`
 }
 
-export function classify(features: Features, profile: Calibration, settings: Settings, channelQuality?: Observation['channelQuality']): PostureVerdict {
-  const primary = classifyPrimary(features, profile, settings)
+export function classify(features: Features, profile: Calibration, settings: Settings, channelQuality?: Observation['channelQuality'], faceSupport?: FaceSupportObservation): PostureVerdict {
+  const primary = faceSupport?.status === 'bad'
+    ? { bad: true, reason: FACE_SUPPORT_REASON, deviation: 0 }
+    : classifyPrimary(features, profile, settings)
   const baseline = profile.baseline
   const multiplier = 1 / settings.sensitivity
   const finite = (n: number | null | undefined): n is number => typeof n === 'number' && Number.isFinite(n)
-  const channel = (key: keyof PostureVerdict['channels'], value: number | null | undefined, reference: number | null | undefined, unit: 'degree' | 'ratio', threshold: number, reason: string, enabled = true): PostureChannel => {
+  const channel = (key: keyof NonNullable<Observation['channelQuality']>, value: number | null | undefined, reference: number | null | undefined, unit: 'degree' | 'ratio', threshold: number, reason: string, enabled = true): PostureChannel => {
     const landmarkScore = channelQuality?.[key] ?? null
     if (!enabled || !finite(reference)) return { status: 'disabled', value: finite(value) ? value : null, reference: finite(reference) ? reference : null, difference: null, unit, reason: '校准时没有建立这一项参考', landmarkScore: null }
     if (!finite(value)) return { status: 'unknown', value: null, reference, difference: null, unit, reason: '当前关键点或拍摄角度不足，暂不可判断', landmarkScore }
@@ -175,6 +231,11 @@ export function classify(features: Features, profile: Calibration, settings: Set
     return item
   }
   const channels: PostureVerdict['channels'] = {
+    faceSupport: {
+      status: faceSupport?.status ?? 'unknown',
+      value: null, reference: null, difference: null, unit: 'ratio',
+      reason: FACE_SUPPORT_REASON, landmarkScore: faceSupport?.landmarkScore ?? null,
+    },
     headPitch: pitch,
     headTilt: channel('headTilt', features.headTilt, baseline.headTilt, 'degree', 8.5, '头部歪斜偏离参考', profile.view === 'front' && finite(baseline.headTilt)),
     neckHeight: onlyIncrease(channel('neckHeight', neckCompression, 0, 'ratio', .22, '头颈高度低于参考', finite(baseline.neckHeight)), .22),

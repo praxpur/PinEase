@@ -1,3 +1,5 @@
+import type { YawnSignal } from './yawn'
+
 export type ViewMode = 'front' | 'side'
 export type TrackingSide = 'left' | 'right'
 export type CameraFacingMode = 'user' | 'environment'
@@ -15,7 +17,7 @@ export interface HeadPose {
 }
 export type Phase = 'idle' | 'loading' | 'ready' | 'calibrating' | 'monitoring' | 'paused'
 export type PostureState = 'need_cal' | 'normal' | 'candidate_bad' | 'bad' | 'unknown' | 'absent' | 'paused'
-export type ReminderKind = 'posture' | 'break' | 'eyes'
+export type ReminderKind = 'posture' | 'break' | 'eyes' | 'yawn'
 export type DemoPose = 'normal' | 'bad' | 'absent'
 
 export interface Landmark {
@@ -47,6 +49,7 @@ export interface Settings {
   notificationsEnabled: boolean
   focusReminder: boolean
   blinkEnabled: boolean
+  yawnEnabled: boolean
   eyeCareAuto: boolean
   lowLightBoost: boolean
   fps: number
@@ -88,12 +91,18 @@ export interface Calibration {
   sampleCount: number
 }
 
+export interface FaceSupportObservation {
+  status: 'normal' | 'bad' | 'unknown'
+  landmarkScore: number | null
+}
+
 export interface Observation {
   valid: boolean
   noPerson: boolean
   reason: string
   features: Features | null
   quality: number
+  faceSupport?: FaceSupportObservation
   channelQuality?: Partial<Record<'headPitch' | 'headTilt' | 'neckHeight' | 'neckAngle' | 'shoulderTilt' | 'headShift' | 'proximity', number>>
 }
 
@@ -149,6 +158,7 @@ export interface VisionFrame {
   width: number
   height: number
   blink: number | null
+  yawn?: YawnSignal | null
   inferenceMs: number
   headPose?: HeadPose | null
   poseInferenceMs?: number
@@ -159,7 +169,7 @@ export interface VisionFrame {
 
 export type VisionReply =
   | VisionFrame
-  | { type: 'ready'; delegate: 'GPU' | 'CPU'; model: 'full' | 'lite'; blink: boolean; headPoseAvailable: boolean; warning?: string }
+  | { type: 'ready'; delegate: 'GPU' | 'CPU'; model: 'full' | 'lite'; blink: boolean; headPoseAvailable: boolean; yawnAvailable?: boolean; warning?: string }
   | { type: 'error'; message: string }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -183,6 +193,7 @@ export const DEFAULT_SETTINGS: Settings = {
   notificationsEnabled: false,
   focusReminder: false,
   blinkEnabled: false,
+  yawnEnabled: false,
   eyeCareAuto: true,
   lowLightBoost: true,
   fps: 12,

@@ -1,25 +1,25 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { ArrowUpRight, Pause, ScanLine, Check, ChevronRight, CircleHelp, Info } from 'lucide-vue-next'
 import { useMonitorStore } from '@/stores/monitor'
 import { clock, duration } from '@/lib/format'
 import CameraPreview from '@/components/CameraPreview.vue'
 import PomodoroCard from '@/components/PomodoroCard.vue'
 import ScoreRing from '@/components/ScoreRing.vue'
+import EvaluationPanel from '@/components/EvaluationPanel.vue'
 const store = useMonitorStore()
+const evaluationOpen = ref(false)
+const isDevelopment = import.meta.env.DEV
 const debugOpen = ref(false)
+watch([debugOpen, () => store.running, () => store.demo, () => store.evaluationActive], () => {
+  store.debugMode = isDevelopment && debugOpen.value && store.running && !store.demo && !store.evaluationActive
+}, { flush: 'sync' })
+watch(() => store.evaluationActive, (active) => { if (active) debugOpen.value = false })
+onUnmounted(() => { store.debugMode = false })
 const DEBUG_TAGS = ['自由调试', '正常', '仰头', '低头', '歪头(左)', '歪头(右)', '转头(左)', '转头(右)', '驼背', '高低肩'] as const
 
 function selectDebugTag(tag: string) {
   store.testActionTag = tag
-}
-
-async function clearDebugLog() {
-  store.telemetryCount = 0
-  if (typeof fetch === 'function') {
-    await fetch('/__telemetry', { method: 'DELETE' }).catch(() => {})
-  }
-  store.announce('调试日志已清空', '可以选择不同姿势标签进行动作采样。')
 }
 
 const debugMetrics = computed(() => {
@@ -70,13 +70,17 @@ const lightingDescription = computed(() => {
 const channelLabels = {
   headPitch: '头部俯仰', headTilt: '头部歪斜', neckHeight: '头颈高度',
   neckAngle: '头颈角度', shoulderTilt: '高低肩倾角',
-  headShift: '头部横移', proximity: '画面尺度',
+  headShift: '头部横移', proximity: '画面尺度', faceSupport: '手托脸',
 } as const
 const channelStatus = { normal: '未见偏离', bad: '偏离参考', unknown: '暂不可判断', disabled: '未启用' } as const
 const channelDetails = computed(() => store.displayChannels
   ? Object.entries(store.displayChannels)
     .filter(([key, result]) => !(store.profile?.view === 'front' && key === 'neckAngle' && result.status === 'disabled'))
-    .map(([key, result]) => ({ label: channelLabels[key as keyof typeof channelLabels], status: result.status, text: channelStatus[result.status], score: result.landmarkScore }))
+    .map(([key, result]) => ({
+      label: channelLabels[key as keyof typeof channelLabels], status: result.status,
+      text: key === 'faceSupport' && result.status === 'bad' ? '手靠近下半脸' : channelStatus[result.status],
+      score: result.landmarkScore,
+    }))
   : [])
 const heading = computed(() => store.phase === 'idle' ? '坐姿监测' : store.demo ? '演示监测' : store.phase === 'paused' ? '监测已暂停' : store.phase === 'ready' ? '准备校准' : store.phase === 'calibrating' ? '正在校准参考坐姿' : store.phase === 'loading' ? '正在准备' : '坐姿监测')
 const statusDescription = computed(() => {
@@ -98,8 +102,12 @@ const statusDescription = computed(() => {
         <h1>{{ heading }}</h1>
         <p v-if="store.phase === 'idle'" class="page-sub">通过摄像头在本机识别头部与肩膀的位置，偏离你的参考坐姿时给出提醒。画面不会上传，也不会保存。</p>
       </div>
-      <div v-if="store.running && !store.demo" class="page-actions">
-        <button type="button" class="small-button" :aria-pressed="debugOpen" :class="{ active: debugOpen }" @click="debugOpen = !debugOpen">
+      <div class="page-actions">
+        <button v-if="!store.demo || store.evaluationResult" type="button" class="small-button" :aria-expanded="evaluationOpen"
+          :disabled="store.evaluationActive" @click="evaluationOpen = !evaluationOpen">
+          {{ evaluationOpen ? '收起实机评测' : '实机评测' }}
+        </button>
+        <button v-if="isDevelopment && store.running && !store.demo && !store.evaluationActive" type="button" class="small-button" :aria-pressed="debugOpen" :class="{ active: debugOpen }" @click="debugOpen = !debugOpen">
           {{ debugOpen ? '收起姿态调试' : '姿态调试' }}
         </button>
       </div>
@@ -108,7 +116,8 @@ const statusDescription = computed(() => {
     <div v-if="store.error" role="alert" class="notice error-notice"><CircleHelp :size="20" /><div><strong>暂时无法开始</strong><p>{{ store.error }}</p></div></div>
     <div v-if="store.storageWarning" class="notice">{{ store.storageWarning }}</div>
 
-    <div v-if="store.running && !store.demo && debugOpen" class="debug-panel">
+    <EvaluationPanel v-if="evaluationOpen || store.evaluationActive" />
+    <div v-if="isDevelopment && store.running && !store.demo && debugOpen && !store.evaluationActive" class="debug-panel">
       <div class="debug-head">
         <div>
           <strong>姿态调试（已记录 {{ store.telemetryCount }} 帧，当前标签：{{ store.testActionTag }}）</strong>
@@ -117,7 +126,7 @@ const statusDescription = computed(() => {
           </div>
         </div>
         <div>
-          <button type="button" class="text-button" @click="clearDebugLog">清空日志</button>
+          <button type="button" class="text-button" @click="store.clearTelemetryLog">清空日志</button>
           <button type="button" class="text-button" @click="debugOpen = false">收起</button>
         </div>
       </div>
@@ -130,7 +139,7 @@ const statusDescription = computed(() => {
       </div>
     </div>
 
-    <section class="monitor-layout">
+    <section v-show="!store.evaluationBlind" class="monitor-layout">
       <CameraPreview />
       <aside class="session-panel">
         <div class="panel-kicker">
@@ -177,7 +186,7 @@ const statusDescription = computed(() => {
 
     <PomodoroCard v-if="store.settings.pomodoroEnabled" />
 
-    <section class="today-section">
+    <section v-show="!store.evaluationBlind" class="today-section">
       <div class="section-title-row"><h2>今日概览</h2><RouterLink to="/history" class="text-link">查看历史<ArrowUpRight :size="15" /></RouterLink></div>
       <div class="summary-band" role="group" aria-label="今日概览">
         <ScoreRing :value="store.today.score ?? null" :grade="store.today.grade" label="今日评分" />
@@ -185,6 +194,7 @@ const statusDescription = computed(() => {
           <div><span class="metric-label">有效监测</span><strong>{{ duration(store.today.effectiveSeconds) }}</strong><p>仅统计清晰识别的在座时间</p></div>
           <div><span class="metric-label">参考坐姿占比</span><strong>{{ store.today.ratio === null ? '—' : Math.round(store.today.ratio * 100) }}<small v-if="store.today.ratio !== null">%</small></strong><p>正常时长 / 有效监测时长</p></div>
           <div><span class="metric-label">提醒次数</span><strong>{{ store.today.reminders }}<small> 次</small></strong><p>姿态、休息与护眼提醒</p></div>
+          <div v-if="store.settings.yawnEnabled && !store.demo"><span class="metric-label">最近 5 分钟哈欠</span><strong>{{ store.phase === 'monitoring' && store.yawnAvailable ? store.yawnCount : '—' }}<small v-if="store.phase === 'monitoring' && store.yawnAvailable"> 次</small></strong><p>{{ store.yawnStatus }}</p></div>
           <div v-if="store.settings.blinkEnabled"><span class="metric-label">眨眼参考频率</span><strong>{{ store.blinkRate === null ? '—' : store.blinkRate }}<small v-if="store.blinkRate !== null"> 次/分</small></strong><p>{{ store.blinkAvailable ? store.blinkStatus : '开启真实监测后开始采集' }}（已识别 {{ store.blinkCount }} 次，有效观察 {{ store.blinkObservedSeconds }} 秒）</p></div>
         </div>
       </div>

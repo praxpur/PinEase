@@ -76,7 +76,7 @@ export function sanitizeSettings(value: unknown): Settings {
     soundVolume: bounded(v.soundVolume, 0, 100, defaults.soundVolume),
     soundRepeats: Math.round(bounded(v.soundRepeats, 1, 3, defaults.soundRepeats)),
     notificationsEnabled: flag('notificationsEnabled'), focusReminder: flag('focusReminder'),
-    blinkEnabled: flag('blinkEnabled'), eyeCareAuto: flag('eyeCareAuto'), lowLightBoost: flag('lowLightBoost'), fps: bounded(v.fps, 5, 20, defaults.fps),
+    blinkEnabled: flag('blinkEnabled'), yawnEnabled: flag('yawnEnabled'), eyeCareAuto: flag('eyeCareAuto'), lowLightBoost: flag('lowLightBoost'), fps: bounded(v.fps, 5, 20, defaults.fps),
     pomodoroEnabled: flag('pomodoroEnabled'),
     pomodoroFocusMinutes: Math.round(bounded(v.pomodoroFocusMinutes, 1, 90, defaults.pomodoroFocusMinutes)),
     pomodoroShortBreakMinutes: Math.round(bounded(v.pomodoroShortBreakMinutes, 1, 30, defaults.pomodoroShortBreakMinutes)),
@@ -136,7 +136,7 @@ export function validSession(v: unknown): v is SessionRecord {
     && Array.isArray(r.segments) && r.segments.length <= 100000
     && r.segments.every((s) => s && finite(s.startedAt) && finite(s.endedAt) && s.endedAt >= s.startedAt && validDate(s.startedAt) && validDate(s.endedAt) && finite(s.seconds) && s.seconds >= 0 && s.seconds <= (s.endedAt - s.startedAt) / 1000 + 2 && states.includes(s.state) && typeof s.reason === 'string')
     && Array.isArray(r.reminders) && r.reminders.length <= 10000
-    && r.reminders.every((e) => e && validDate(e.at) && ['posture', 'break', 'eyes'].includes(e.kind) && typeof e.message === 'string')
+    && r.reminders.every((e) => e && validDate(e.at) && ['posture', 'break', 'eyes', 'yawn'].includes(e.kind) && typeof e.message === 'string')
     && matchingTotals(r)
 }
 

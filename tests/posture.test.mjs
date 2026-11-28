@@ -293,3 +293,51 @@ test('smoothing clears unavailable vertical metrics immediately and keeps legacy
   assert.equal(verdict.bad, false)
   assert.ok(Number.isFinite(verdict.deviation))
 })
+
+test('face support detects either hand at the lower cheek with an upward forearm', () => {
+  const points = Array.from({ length: 33 }, () => point(0, 0, .1))
+  points[0] = point(.5, .28)
+  points[7] = point(.45, .28)
+  points[8] = point(.55, .28)
+  points[9] = point(.48, .34)
+  points[10] = point(.52, .34)
+  points[11] = point(.38, .58)
+  points[12] = point(.62, .58)
+  points[15] = point(.35, .66)
+  points[16] = point(.65, .66)
+  const initial = observe(points, 640, 480, 'front')
+  assert.equal(initial.faceSupport.status, 'normal')
+  const profile = { view: 'front', baseline: initial.features }
+  for (const [elbow, wrist, digit, x] of [[13, 15, 19, .45], [14, 16, 20, .55]]) {
+    const pose = structuredClone(points)
+    pose[elbow] = point(x, .67)
+    pose[wrist] = point(x, .44)
+    pose[digit] = point(x, .35)
+    for (const [frame, width, height, view] of [
+      [pose, 640, 480, 'front'],
+      [pose.map(p => ({ ...p, x: 1 - p.x })), 1280, 960, 'front'],
+      [pose, 640, 480, 'side'],
+    ]) {
+      const result = observe(frame, width, height, view, wrist === 15 ? 'left' : 'right')
+      assert.equal(result.faceSupport.status, 'bad')
+      const verdict = classify(result.features, profile, settings, result.channelQuality, result.faceSupport)
+      assert.equal(verdict.bad, true)
+      assert.match(verdict.reason, /手托脸/)
+    }
+    const profileOnly = structuredClone(pose)
+    const hidden = wrist === 15 ? [8, 10, 12, 16] : [7, 9, 11, 15]
+    for (const index of hidden) profileOnly[index].visibility = .2
+    assert.equal(observe(profileOnly, 640, 480, 'side', wrist === 15 ? 'left' : 'right').faceSupport.status, 'bad')
+    const elbowAboveWrist = structuredClone(pose)
+    elbowAboveWrist[elbow] = point(x, .37)
+    assert.equal(observe(elbowAboveWrist, 640, 480, 'front').faceSupport.status, 'normal')
+    const handAtTemple = structuredClone(pose)
+    handAtTemple[digit] = point(x, .25)
+    assert.equal(observe(handAtTemple, 640, 480, 'front').faceSupport.status, 'normal')
+    const missingHand = structuredClone(pose)
+    missingHand[digit].visibility = .2
+    const missing = observe(missingHand, 640, 480, 'front')
+    assert.equal(missing.faceSupport.status, 'unknown')
+    assert.equal(classify(missing.features, profile, settings, missing.channelQuality, missing.faceSupport).bad, false)
+  }
+})

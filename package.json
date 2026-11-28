@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "evaluate": "node scripts/evaluate.mjs",
     "test": "node --test tests/*.test.mjs",
     "test:rust": "node scripts/cargo-cli.mjs test",
     "dev": "vite --port 5180",

@@ -1,13 +1,15 @@
-import { computed, markRaw, ref, shallowRef, toRaw } from 'vue'
+import { computed, markRaw, ref, shallowRef, toRaw, watch } from 'vue'
 import { defineStore } from 'pinia'
-import { DEFAULT_SETTINGS, STATE_LABELS, type Calibration, type DemoPose, type Features, type HeadPose, type Landmark, type Phase, type PostureState, type ReminderKind, type SessionRecord, type Settings, type VisionFrame } from '@/domain/types'
-import { acceptFrameTimestamp, advancePostureHold, checkCalibrationCoverage, classify, makeCalibration, normalCoverage, observe, resumePostureHold, smoothFeatures, POSTURE_FEATURE_VERSION, type PostureVerdict } from '@/domain/posture'
+import { DEFAULT_SETTINGS, STATE_LABELS, type Calibration, type DemoPose, type FaceSupportObservation, type Features, type HeadPose, type Landmark, type Phase, type PostureState, type ReminderKind, type SessionRecord, type Settings, type VisionFrame } from '@/domain/types'
+import { acceptFrameTimestamp, advancePostureHold, FACE_SUPPORT_REASON, checkCalibrationCoverage, classify, makeCalibration, normalCoverage, observe, resumePostureHold, smoothFeatures, POSTURE_FEATURE_VERSION, type PostureVerdict } from '@/domain/posture'
 import * as storage from '@/lib/storage'
 import { buildOrgSummary, computeHealthScore, dailyStats, downloadFile, duration, localDay } from '@/lib/format'
 import { DEMO_FEATURES, demoCalibration } from '@/lib/demo'
 import { calibrateHeadPose } from '@/lib/head-pose'
 import { checkNeckExerciseMatch, summarizePerformance, type LightingReport, type NeckExerciseStep } from '@/lib/lighting'
 import { BlinkTracker } from '@/domain/blink'
+import { YawnTracker, YAWN_REMINDER_COUNT, YAWN_WINDOW_MS } from '@/domain/yawn'
+import { EvaluationRecorder, type ActionLabel, type EvaluationRun, type EvaluationSetup } from '@/domain/evaluation'
 import { detectInversion, ALIEN_MESSAGE, InversionTracker } from '@/domain/fun'
 import {
   advancePomodoroState,
@@ -73,6 +75,15 @@ export const useMonitorStore = defineStore('monitor', () => {
   const blinkObservedSeconds = ref(0)
   const blinkStatus = ref('开启眨眼参考后开始采集')
   const blinkTracker = new BlinkTracker()
+  const yawnTracker = new YawnTracker()
+  const yawnAvailable = ref(false)
+  const yawnCount = ref(0)
+  const yawnHasSignal = ref(false)
+  const yawnStatus = computed(() => {
+    if (phase.value !== 'monitoring' || demo.value) return '真实监测开始后统计'
+    if (!yawnAvailable.value) return '人脸模型不可用'
+    return yawnHasSignal.value ? '正在估算最近 5 分钟的哈欠' : '未看清嘴部，请正面面对摄像头'
+  })
   const funTracker = new InversionTracker()
   const funMoment = ref<typeof ALIEN_MESSAGE | null>(null)
   let funTimer: number | null = null
@@ -98,6 +109,15 @@ export const useMonitorStore = defineStore('monitor', () => {
   const testActionTag = ref('自由调试')
   const telemetryCount = ref(0)
   let lastTelemetryAt = -Infinity
+  let evaluation: EvaluationRecorder | null = null
+  const evaluationActive = ref(false)
+  const evaluationBlind = ref(false)
+  const evaluationMark = ref<ActionLabel | null>(null)
+  const evaluationMarkCount = ref(0)
+  const evaluationResult = shallowRef<EvaluationRun | null>(null)
+  const evaluationExported = ref(false)
+  let evaluationBypassCooldown = false
+  let evaluationConfirmationAt = Infinity
   let performanceWarned = false
   let cameraPreview: HTMLVideoElement | null = null
 
@@ -135,7 +155,7 @@ export const useMonitorStore = defineStore('monitor', () => {
   let blinkFaceMissing = true
   let profileMismatch = false
   let saving = Promise.resolve()
-  const lastReminder: Record<ReminderKind, number> = { posture: -Infinity, break: -Infinity, eyes: -Infinity }
+  const lastReminder: Record<ReminderKind, number> = { posture: -Infinity, break: -Infinity, eyes: -Infinity, yawn: -Infinity }
 
   const profile = computed<Calibration | null>(() => {
     if (demo.value) return demoCalibration()
@@ -316,6 +336,9 @@ export const useMonitorStore = defineStore('monitor', () => {
     lowQualitySince = null
     lastValidVertical.headPitch = lastValidVertical.headTilt = lastValidVertical.neckHeight = null
     blinkTracker.reset()
+    yawnTracker.reset()
+    yawnCount.value = 0
+    yawnHasSignal.value = false
     blinkFaceMissing = true
     blinkCount.value = blinkObservedSeconds.value = 0
     blinkStatus.value = '等待清晰双眼与连续采样'
@@ -338,7 +361,7 @@ export const useMonitorStore = defineStore('monitor', () => {
     evalMetrics.value = { totalFrames: 0, validFrames: 0, darkFrames: 0, backlitFrames: 0, candidateTransitions: 0, confirmedTransitions: 0 }
     continuousSeconds.value = 0
     nextBreak = settings.value.sitMinutes * 60
-    lastReminder.posture = lastReminder.break = lastReminder.eyes = -Infinity
+    lastReminder.posture = lastReminder.break = lastReminder.eyes = lastReminder.yawn = -Infinity
     lastTick = performance.now()
     if (timer !== null) window.clearInterval(timer)
     timer = window.setInterval(tick, 1000)
@@ -364,9 +387,83 @@ export const useMonitorStore = defineStore('monitor', () => {
     if (s === 'paused') r.pausedSeconds += dt
   }
 
+  function startEvaluation(setup: EvaluationSetup) {
+    const reference = profile.value
+    const now = performance.now()
+    if (evaluation || (evaluationResult.value && !evaluationExported.value)
+      || demo.value || phase.value !== 'monitoring' || state.value !== 'normal'
+      || !reference || !feature.value || now - lastFrame > 750 || pomodoroOnBreak.value || restOpen.value) return false
+    if (!/^[A-Za-z0-9_-]{1,24}$/.test(setup.participant)
+      || (setup.position === 'front') !== (settings.value.view === 'front')) return false
+
+    const { fps, sensitivity, holdSeconds, recoverySeconds, cooldownSeconds, lowLightBoost, modelPreference } = settings.value
+    evaluationBypassCooldown = setup.mode === 'scripted' && setup.bypassCooldown
+    evaluationConfirmationAt = Infinity
+    evaluation = new EvaluationRecorder(now, {
+      ...setup, bypassCooldown: evaluationBypassCooldown,
+      runtime: desktopRuntime.value ? 'tauri' : 'web',
+      userAgent: navigator.userAgent,
+      engine: engine.value, preferredModel: modelPreference,
+      resolution: [frameWidth.value, frameHeight.value],
+      configuredFps: fps, sensitivity, holdSeconds, recoverySeconds, cooldownSeconds, lowLightBoost,
+      blinkEnabled: blinkAvailable.value, yawnEnabled: settings.value.yawnEnabled, yawnAvailable: yawnAvailable.value, headPoseEnabled: headPoseAvailable.value,
+      featureVersion: POSTURE_FEATURE_VERSION,
+      calibration: {
+        sampleCount: reference.sampleCount, side: reference.side,
+        pitch: reference.baseline.headPitch != null,
+        tilt: reference.baseline.headTilt != null,
+        neckHeight: reference.baseline.neckHeight != null,
+      },
+    })
+    evaluation.recordState(state.value, reason.value, now)
+    evaluationResult.value = null
+    evaluationExported.value = false
+    evaluationMarkCount.value = 0
+    evaluationMark.value = null
+    evaluationActive.value = true
+    return true
+  }
+
+  function toggleEvaluationMark(action: ActionLabel) {
+    if (!evaluation) return
+    const now = performance.now()
+    if (evaluationMark.value) {
+      if (evaluation.endMark(now)) evaluationMarkCount.value++
+      evaluationMark.value = null
+    } else if (evaluation.startMark(action, now)) {
+      evaluationMark.value = action
+    }
+  }
+
+  function stopEvaluation(interrupted = false) {
+    if (!evaluation) return
+    evaluationResult.value = evaluation.finish(performance.now(), interrupted)
+    evaluation = null
+    evaluationActive.value = false
+    evaluationBlind.value = false
+    evaluationMark.value = null
+    evaluationBypassCooldown = false
+  }
+
+  function exportEvaluationRun() {
+    const run = evaluationResult.value
+    if (!run) return
+    const stamp = run.startedAt.replace(/[:.]/g, '-')
+    downloadFile('PinEase-eval-' + run.metadata.participant + '-' + stamp + '.json', JSON.stringify(run))
+    evaluationExported.value = true
+  }
+
+  watch([phase, settings, profile, pomodoroOnBreak], () => {
+    stopEvaluation(true)
+  }, { flush: 'sync' })
+
   function tick() {
     if (settings.value.blinkEnabled && blinkAvailable.value && phase.value === 'monitoring') showBlink(performance.now())
     const now = performance.now()
+    if (settings.value.yawnEnabled && phase.value === 'monitoring') {
+      yawnCount.value = yawnTracker.recentCount(now)
+      if (now - lastFrame > 450) yawnHasSignal.value = false
+    }
     if (headPose.value && now - headPose.value.observedAt > 1500) headPose.value = null
     const gap = Math.max(0, (now - lastTick) / 1000)
     const dt = Math.min(gap, 1.5)
@@ -391,6 +488,7 @@ export const useMonitorStore = defineStore('monitor', () => {
       syncDisplay(now, true)
     }
     syncDisplay(now)
+    evaluation?.recordState(current, reason.value, now)
     addSegment(current, reason.value, dt)
     if (current === 'normal' || current === 'bad' || current === 'candidate_bad') continuousSeconds.value += dt
     if (current === 'absent') continuousSeconds.value = 0
@@ -434,13 +532,14 @@ export const useMonitorStore = defineStore('monitor', () => {
     }))
     camera = active
     try {
-      const result = await active.open(settings.value.cameraId, settings.value.cameraFacingMode, settings.value.blinkEnabled, settings.value.fps, settings.value.modelPreference, settings.value.headPoseEnabled, settings.value.lowLightBoost)
+      const result = await active.open(settings.value.cameraId, settings.value.cameraFacingMode, settings.value.blinkEnabled, settings.value.fps, settings.value.modelPreference, settings.value.headPoseEnabled, settings.value.lowLightBoost, settings.value.yawnEnabled)
       if (generation !== token) { active.close(); return }
       cameraId.value = result.cameraId
       stream.value = active.stream ? markRaw(active.stream) : null
       engine.value = (result.model === 'full' ? 'Full' : 'Lite') + ' · ' + result.delegate
       poseModel.value = result.model === 'full' ? 'full' : 'lite'
       blinkAvailable.value = result.blink
+      yawnAvailable.value = result.yawnAvailable === true
       headPoseAvailable.value = result.headPoseAvailable === true
       frameWidth.value = active.video?.videoWidth || 640
       frameHeight.value = active.video?.videoHeight || 480
@@ -475,7 +574,7 @@ export const useMonitorStore = defineStore('monitor', () => {
     error.value = ''
     demo.value = true
     demoPose.value = 'normal'
-    blinkAvailable.value = false
+    blinkAvailable.value = yawnAvailable.value = false
     headPoseAvailable.value = false
     resetDynamics()
     phase.value = 'monitoring'
@@ -499,7 +598,7 @@ export const useMonitorStore = defineStore('monitor', () => {
     syncDisplay(now, true)
   }
 
-  function updatePosture(f: Features, reference: Calibration, now: number, channelQuality?: import('@/domain/types').Observation['channelQuality']) {
+  function updatePosture(f: Features, reference: Calibration, now: number, channelQuality?: import('@/domain/types').Observation['channelQuality'], faceSupport?: FaceSupportObservation) {
     const previousState = state.value
     if (badGapStarted !== null) {
       badSince = resumePostureHold(badSince, badGapStarted, now)
@@ -508,7 +607,7 @@ export const useMonitorStore = defineStore('monitor', () => {
     }
     const wasConfirmed = state.value === 'bad' || badConfirmedBeforeGap
     const exitSensitivity = wasConfirmed ? settings.value.sensitivity / 0.7 : settings.value.sensitivity
-    const verdict = classify(f, reference, { ...settings.value, sensitivity: exitSensitivity }, channelQuality)
+    const verdict = classify(f, reference, { ...settings.value, sensitivity: exitSensitivity }, channelQuality, faceSupport)
     channels.value = verdict.channels
     deviation.value = verdict.deviation
     if (verdict.unknown) {
@@ -523,7 +622,9 @@ export const useMonitorStore = defineStore('monitor', () => {
     if (verdict.bad) {
       goodSince = null
       let effectiveReason = verdict.reason
-      if (badReason !== null && verdict.reason !== badReason) {
+      // Hand support must earn its own hold time when another deviation was already active.
+      if (badReason !== null && verdict.reason !== badReason
+        && badReason !== FACE_SUPPORT_REASON && verdict.reason !== FACE_SUPPORT_REASON) {
         if (badReasonCandidate !== verdict.reason) {
           badReasonCandidate = verdict.reason
           badReasonCandidateSince = now
@@ -544,7 +645,10 @@ export const useMonitorStore = defineStore('monitor', () => {
       badConfirmedBeforeGap = false
       state.value = hold.confirmed ? 'bad' : 'candidate_bad'
       if (previousState !== 'candidate_bad' && state.value === 'candidate_bad') evalMetrics.value.candidateTransitions++
-      if (previousState !== 'bad' && state.value === 'bad') evalMetrics.value.confirmedTransitions++
+      if (previousState !== 'bad' && state.value === 'bad') {
+        evalMetrics.value.confirmedTransitions++
+        if (evaluation) evaluationConfirmationAt = performance.now()
+      }
       reason.value = effectiveReason
     } else {
       badSince = null
@@ -564,7 +668,8 @@ export const useMonitorStore = defineStore('monitor', () => {
   }
 
   function emitTelemetry(points: Landmark[], now: number, result: import('@/domain/types').Observation) {
-    if (demo.value || typeof fetch !== 'function' || now - lastTelemetryAt < 180) return
+    if (!import.meta.env.DEV || !debugMode.value || evaluation || demo.value
+      || typeof fetch !== 'function' || now - lastTelemetryAt < 180) return
     lastTelemetryAt = now
     telemetryCount.value++
     const round = (n: number | null | undefined, digits = 3) => typeof n === 'number' && Number.isFinite(n) ? Number(n.toFixed(digits)) : null
@@ -622,6 +727,7 @@ export const useMonitorStore = defineStore('monitor', () => {
   }
 
   async function clearTelemetryLog() {
+    if (!import.meta.env.DEV || !debugMode.value || evaluation) return
     telemetryCount.value = 0
     if (typeof fetch === 'function') {
       await fetch('/__telemetry', { method: 'DELETE' }).catch(() => {})
@@ -681,14 +787,15 @@ export const useMonitorStore = defineStore('monitor', () => {
     const elapsed = lastSmooth ? (now - lastSmooth) / 1000 : 10
     feature.value = smoothFeatures(feature.value, stabilizedFeatures, elapsed)
     lastSmooth = now
-    updatePosture(feature.value, profile.value, now, result.channelQuality)
+    updatePosture(feature.value, profile.value, now, result.channelQuality, result.faceSupport)
     syncDisplay(now)
     emitTelemetry(points, now, result)
   }
 
   function onFrame(frame: VisionFrame) {
     if (!running.value || demo.value) return
-    if (!acceptFrameTimestamp(frame.timestamp, performance.now(), lastCapture)) return
+    const receivedAt = performance.now()
+    if (!acceptFrameTimestamp(frame.timestamp, receivedAt, lastCapture)) return
     lastCapture = frame.timestamp
     lastFrame = frame.timestamp
     landmarks.value = frame.landmarks
@@ -711,12 +818,29 @@ export const useMonitorStore = defineStore('monitor', () => {
       announce('推理耗时偏高', '当前设备运行 Full 模型较慢，可在设置中切换为「节能 · Lite」以降低功耗。')
     }
     handleObservation(frame.landmarks, frame.timestamp, frame.width, frame.height)
+    if (evaluation) {
+      evaluation.recordState(state.value, reason.value, receivedAt)
+      evaluation.recordFrame(frame.timestamp, receivedAt, {
+        state: state.value, inferenceMs: frame.inferenceMs, light: lighting.value.status, valid: feature.value !== null,
+      })
+    }
     headPose.value = settings.value.headPoseEnabled ? frame.headPose ?? null : null
     if (phase.value === 'calibrating' && quality.value >= 0.55 && headPose.value) faceCalibrationSamples.push(headPose.value)
     if (phase.value === 'ready' || phase.value === 'monitoring') {
       if (funTracker.update(detectInversion(frame.landmarks, frame.width, frame.height), frame.timestamp)) showFun()
     }
     if (settings.value.blinkEnabled && blinkAvailable.value && phase.value === 'monitoring') handleBlink(frame.blink, frame.timestamp)
+    if (settings.value.yawnEnabled && yawnAvailable.value && phase.value === 'monitoring') {
+      const signal = frame.yawn ?? null
+      yawnHasSignal.value = signal !== null
+      if (yawnTracker.update(signal, frame.timestamp)) {
+        yawnCount.value = yawnTracker.recentCount(frame.timestamp)
+        evaluation?.recordYawn('yawn', state.value, '检测到一次哈欠', receivedAt)
+        if (yawnCount.value >= YAWN_REMINDER_COUNT && !pomodoroOnBreak.value) {
+          remind('yawn', '近 5 分钟检测到多次哈欠，可以停下来休息一下。')
+        }
+      }
+    }
   }
 
   function showBlink(now: number, faceMissing = blinkFaceMissing) {
@@ -749,6 +873,9 @@ export const useMonitorStore = defineStore('monitor', () => {
     if (!running.value || demo.value || phase.value === 'calibrating') return
     resetFun()
     calibrationStart = performance.now()
+    yawnTracker.reset()
+    yawnHasSignal.value = false
+    yawnCount.value = 0
     calibrationBuffer = []
     calibrationTimestamps = []
     faceCalibrationSamples = []
@@ -884,11 +1011,16 @@ export const useMonitorStore = defineStore('monitor', () => {
 
   function remind(kind: ReminderKind, message: string) {
     const now = performance.now()
-    const cooldown = kind === 'eyes' ? 300 : settings.value.cooldownSeconds
-    if (now - lastReminder[kind] < cooldown * 1000 || phase.value !== 'monitoring') return
+    const cooldown = kind === 'yawn' ? YAWN_WINDOW_MS / 1000 : kind === 'eyes' ? 300 : settings.value.cooldownSeconds
+    if (phase.value !== 'monitoring') return
+    if (kind === 'posture' && evaluationBypassCooldown) {
+      if (lastReminder.posture >= evaluationConfirmationAt) return
+    } else if (now - lastReminder[kind] < cooldown * 1000) return
     lastReminder[kind] = now
+    if (kind === 'posture') evaluation?.recordReminder(message, now)
+    if (kind === 'yawn') evaluation?.recordYawn('yawn_reminder', state.value, message, now)
     session.value?.reminders.push({ at: Date.now(), kind, message })
-    announce(kind === 'posture' ? '坐得舒服一些' : kind === 'eyes' ? '给眼睛一点休息' : '该活动一下了', message, 'reminder')
+    announce(kind === 'posture' ? '坐得舒服一些' : kind === 'eyes' ? '给眼睛一点休息' : kind === 'yawn' ? '休息一下' : '该活动一下了', message, 'reminder')
     void playCue()
     sendExternalNotification('PinEase · 青松坐姿', message, 'pinease-' + kind)
     if (kind === 'break' || kind === 'posture' && settings.value.focusReminder) {
@@ -935,7 +1067,7 @@ export const useMonitorStore = defineStore('monitor', () => {
   async function updateSettings(partial: Partial<Settings>): Promise<boolean> {
     const next = storage.sanitizeSettings({ ...settings.value, ...partial })
     if (camera) camera.lowLightBoost = next.lowLightBoost
-    const needsRestart = next.view !== settings.value.view || next.cameraId !== settings.value.cameraId || next.cameraFacingMode !== settings.value.cameraFacingMode || next.blinkEnabled !== settings.value.blinkEnabled || next.headPoseEnabled !== settings.value.headPoseEnabled || next.modelPreference !== settings.value.modelPreference || next.fps !== settings.value.fps
+    const needsRestart = next.view !== settings.value.view || next.cameraId !== settings.value.cameraId || next.cameraFacingMode !== settings.value.cameraFacingMode || next.blinkEnabled !== settings.value.blinkEnabled || next.yawnEnabled !== settings.value.yawnEnabled || next.headPoseEnabled !== settings.value.headPoseEnabled || next.modelPreference !== settings.value.modelPreference || next.fps !== settings.value.fps
     if (needsRestart && (running.value || phase.value === 'paused' || busy.value)) await endSession()
     const breakChanged = next.sitMinutes !== settings.value.sitMinutes || next.breakEnabled !== settings.value.breakEnabled
     const pomodoroDurationChanged = next.pomodoroFocusMinutes !== settings.value.pomodoroFocusMinutes
@@ -1003,9 +1135,6 @@ export const useMonitorStore = defineStore('monitor', () => {
     const perf = performanceStats.value
     const m = evalMetrics.value
     const validFrameRatio = m.totalFrames > 0 ? Math.round((m.validFrames / m.totalFrames) * 100) + '%' : '待实测采集'
-    const debounceFilterRate = m.candidateTransitions > 0
-      ? Math.max(0, Math.round(((m.candidateTransitions - m.confirmedTransitions) / m.candidateTransitions) * 100)) + '%'
-      : '—'
     const md = [
       '# 青松坐姿（PinEase）设备端推理视觉姿态识别系统评测记录',
       '',
@@ -1019,19 +1148,19 @@ export const useMonitorStore = defineStore('monitor', () => {
       `- 单帧推理耗时中位数（p50）：${perf.p50Ms} ms`,
       `- 单帧推理耗时 95 分位（p95）：${perf.p95Ms} ms`,
       `- 单帧平均推理耗时：${perf.avgMs} ms`,
-      `- 实际有效吞吐帧率：${perf.estimatedFps || settings.value.fps} FPS`,
+      `- 实际有效吞吐帧率：${perf.estimatedFps ? perf.estimatedFps + ' FPS' : '待实测采集'}`,
       '',
       '## 二、关键点鲁棒性与时间窗口防抖（Debouncing）评估',
       `- 关键点有效检出率：${validFrameRatio}（有效帧 ${m.validFrames} / 总帧数 ${m.totalFrames}）`,
       `- 暗光/逆光帧占比：暗光 ${m.darkFrames} 帧，逆光 ${m.backlitFrames} 帧`,
       `- 候选姿态变化触发次数：${m.candidateTransitions} 次`,
       `- 持续超阈值确认偏离次数：${m.confirmedTransitions} 次（保持阈值 ${settings.value.holdSeconds} 秒）`,
-      `- 短时动作防抖过滤率：${debounceFilterRate}`,
+      '- 短时动作误触发率：使用实机评测模式标注动作后计算。',
       '',
       '## 三、累计有效监测与健康评分统计',
       `- 真实监测会话总数：${all.length} 段`,
       `- 累计有效在座时长：${duration(totalEffective)}（正常 ${duration(totalGood)} / 偏离 ${duration(totalBad)}）`,
-      `- 累计候选微调时长（未触发误报）：${duration(totalCandidate)}`,
+      `- 累计候选姿态时长：${duration(totalCandidate)}`,
       `- 累计未知/遮挡剥离时长：${duration(totalUnknown)}`,
       `- 综合坐姿健康评分：${score === null ? '暂无' : score + ' / 100 分'}`,
     ].join('\r\n')
@@ -1169,7 +1298,10 @@ export const useMonitorStore = defineStore('monitor', () => {
     demo, demoPose, stream, landmarks, frameWidth, frameHeight, quality, inferenceMs, engine, poseModel, devices,
     calibrationProgress, calibrationSamples, feature, channels, deviation, session, today, elapsed, profile,
     continuousSeconds, headPoseAvailable, headPose, headPoseDelta, blinkRate, blinkAvailable, blinkCount, blinkObservedSeconds, blinkStatus, toast, restOpen, restRemaining, restKind, stateLabel, stateColor,
+    yawnAvailable, yawnCount, yawnStatus,
     eyeCareActive, lighting, performanceStats, evalMetrics, exerciseActive, exerciseStep, exerciseProgress, debugMode, testActionTag, telemetryCount,
+    evaluationActive, evaluationBlind, evaluationMark, evaluationMarkCount, evaluationResult, evaluationExported,
+    startEvaluation, toggleEvaluationMark, stopEvaluation, exportEvaluationRun,
     pomodoro, pomodoroOnBreak, startPomodoro, pausePomodoro, resetPomodoro, skipPomodoro, choosePomodoroPhase,
     init, startCamera, startDemo, beginCalibration, pause, resume, endSession, updateSettings, refreshDevices,
     requestNotifications, testDesktopNotification, resetProfiles, exportBackup, exportCSV, exportOrgReport, exportEvaluationReport, importBackup, deleteHistory, dismissToast,

@@ -14,7 +14,7 @@ function loader(mocks={},globals={}) {
   const load=file=>{
     file=path.resolve(root,file)
     if(cache.has(file))return cache.get(file)
-    const source=readFileSync(file,'utf8').replaceAll('import.meta.env.BASE_URL', JSON.stringify('/')).replaceAll('import.meta.url',JSON.stringify('http://localhost/src/lib/vision.ts'))
+    const source=readFileSync(file,'utf8').replaceAll('import.meta.env.BASE_URL', JSON.stringify('/')).replaceAll('import.meta.env.DEV', 'false').replaceAll('import.meta.url',JSON.stringify('http://localhost/src/lib/vision.ts'))
     const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
     const exports={};cache.set(file,exports)
     vm.runInNewContext(code,{exports,console,URL,DOMException,setTimeout,clearTimeout,...globals,require:name=>{
@@ -28,20 +28,20 @@ function loader(mocks={},globals={}) {
   return load
 }
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return{promise,resolve,reject}}
-function storeHarness({pending=false,saveGate=null,model='lite',headAvailable=false}={}) {
+function storeHarness({pending=false,saveGate=null,model='lite',headAvailable=false,yawnAvailable=false}={}) {
   let now=0,id=0
   const intervals=new Map(),instances=[]
   const storage={loadData:async()=>({settings:{},calibrations:[],sessions:[]}),saveSettings:async()=>{},saveSession:async record=>{if(record.endedAt!==null&&saveGate)await saveGate.promise},saveCalibration:async()=>{}}
   class FakeCamera {
     constructor(onFrame){this.deliver=onFrame;this.task=deferred();this.stream={id:instances.length};this.video={videoWidth:640,videoHeight:480};instances.push(this)}
-    open(){return pending?this.task.promise:Promise.resolve({cameraId:'test-camera',delegate:'CPU',model,blink:false,headPoseAvailable:headAvailable})}
+    open(){return pending?this.task.promise:Promise.resolve({cameraId:'test-camera',delegate:'CPU',model,blink:false,headPoseAvailable:headAvailable,yawnAvailable})}
     close(){this.closed=true}
   }
   const pinia=require('pinia');pinia.setActivePinia(pinia.createPinia())
   const load=loader({'@/lib/storage':{...storage,sanitizeSettings:value=>({...load('src/domain/types.ts').DEFAULT_SETTINGS,...value})},'@/lib/vision':{VisionCamera:FakeCamera,cameraError:error=>error.message}},
     {window:{setTimeout:()=>++id,clearTimeout:()=>{},setInterval:fn=>{intervals.set(++id,fn);return id},clearInterval:n=>intervals.delete(n)},document:{hidden:false},navigator:{mediaDevices:{}},performance:{now:()=>now},crypto:{randomUUID:()=>String(++id)},clearInterval:n=>intervals.delete(n)})
   const store=load('src/stores/monitor.ts').useMonitorStore()
-  return{store,instances,emit(time,landmarks,headPose=null){now=time;instances.at(-1).deliver({type:'frame',timestamp:time,landmarks,width:640,height:480,blink:null,headPose,inferenceMs:1})},async tick(ms=1000){now+=ms;for(const fn of [...intervals.values()])fn();await Promise.resolve()}}
+  return{store,instances,emit(time,landmarks,headPose=null,yawn=null){now=time;instances.at(-1).deliver({type:'frame',timestamp:time,landmarks,width:640,height:480,blink:null,headPose,yawn,inferenceMs:1})},async tick(ms=1000){now+=ms;for(const fn of [...intervals.values()])fn();await Promise.resolve()}}
 }
 
 test('vertical posture update requires recalibration once while preserving old profiles and history', async () => {
@@ -307,4 +307,144 @@ test('display debounce filters brief movements and locks shown prompts against r
   h.emit(6400,down);assert.equal(h.store.displayState,'candidate_bad');assert.match(h.store.displayReason,/低下/)
   h.emit(6700,shifted);assert.match(h.store.displayReason,/低下/)
   await h.store.endSession()
+})
+
+test('real monitor flow records labelled source frames, confirmations, and one reminder per scripted action', async () => {
+  const point = (x, y, q = .99) => ({ x, y, z: 0, visibility: q, presence: q })
+  const body = y => {
+    const points = Array.from({ length: 33 }, () => point(0, 0, 0))
+    points[0] = point(.5, y)
+    points[11] = point(.35, .6)
+    points[12] = point(.65, .6)
+    return points
+  }
+  const normal = body(.35)
+  const lowerHead = body(.52)
+  const base = loader()('src/domain/posture.ts').observe(normal, 640, 480, 'front').features
+  const { store, emit, tick } = storeHarness()
+  const setup = {
+    participant: 'P01', device: 'PC01', revision: 'test', position: 'front', light: 'normal',
+    mode: 'scripted', bypassCooldown: true,
+  }
+  store.profiles = [{
+    id: 'test-camera:front', cameraId: 'test-camera', view: 'front', aspect: 4 / 3,
+    side: base.side, createdAt: 1000, sampleCount: 40, featureVersion: 2, poseModel: 'lite', baseline: base,
+  }]
+  assert.equal(store.startEvaluation(setup), false)
+  await store.startCamera()
+  emit(100, normal)
+  assert.equal(store.startEvaluation(setup), true)
+  for (const time of [3000, 16000]) {
+    emit(time, normal)
+    store.toggleEvaluationMark('lower_head')
+    emit(time + 600, lowerHead)
+    for (let offset = 1100; offset <= 8100; offset += 500) {
+      emit(time + offset, lowerHead)
+      await tick(50)
+    }
+    store.toggleEvaluationMark('lower_head')
+    for (let offset = 8500; offset <= 11500; offset += 500) {
+      emit(time + offset, normal)
+      await tick(50)
+    }
+  }
+  store.toggleEvaluationMark('normal')
+  emit(28000, normal)
+  store.pause()
+  assert.equal(store.evaluationActive, false)
+  const run = store.evaluationResult
+  assert.equal(run.interrupted, true)
+  assert.ok(run.frames.length > 20)
+  assert.equal(run.truth.filter(mark => mark.complete).length, 2)
+  assert.equal(run.truth.at(-1).complete, false)
+  assert.equal(run.events.filter(event => event.kind === 'confirmed' && event.action === 'lower_head').length, 2)
+  assert.equal(run.events.filter(event => event.kind === 'reminder' && event.action === 'lower_head').length, 2)
+  assert.ok(!JSON.stringify(run).includes('landmarks'))
+  await store.endSession()
+})
+
+test('face support has a separate hold, skips a short touch, and exports the action category', async () => {
+  const point = (x, y, q = .99) => ({ x, y, z: 0, visibility: q, presence: q })
+  const normal = Array.from({ length: 33 }, () => point(0, 0, 0))
+  normal[0] = point(.5, .28)
+  normal[7] = point(.45, .28); normal[8] = point(.55, .28)
+  normal[9] = point(.48, .34); normal[10] = point(.52, .34)
+  normal[11] = point(.38, .58); normal[12] = point(.62, .58)
+  normal[15] = point(.35, .66); normal[16] = point(.65, .66)
+  const supported = structuredClone(normal)
+  supported[13] = point(.45, .67); supported[15] = point(.45, .44); supported[19] = point(.45, .35)
+  const low = structuredClone(normal)
+  low[0].y = .48
+  const base = loader()('src/domain/posture.ts').observe(normal, 640, 480, 'front').features
+  const { store, emit, tick } = storeHarness()
+  store.profiles = [{
+    id: 'test-camera:front', cameraId: 'test-camera', view: 'front', aspect: 4 / 3,
+    side: base.side, createdAt: 1000, sampleCount: 40, featureVersion: 2, poseModel: 'lite', baseline: base,
+  }]
+  await store.startCamera()
+  emit(100, normal)
+  assert.ok(store.startEvaluation({
+    participant: 'P01', device: 'PC01', revision: 'test', position: 'front',
+    light: 'normal', mode: 'scripted', bypassCooldown: true,
+  }))
+  emit(300, supported)
+  assert.equal(store.state, 'candidate_bad')
+  emit(1800, normal)
+  assert.equal(store.state, 'normal')
+  emit(3000, low)
+  assert.equal(store.state, 'candidate_bad')
+  for (let time = 4000; time <= 8000; time += 1000) {
+    emit(time, low)
+    await tick(10)
+  }
+  emit(8750, low)
+  assert.equal(store.state, 'candidate_bad')
+  emit(8800, supported)
+  assert.match(store.reason, /手托脸/)
+  for (let time = 9500; time <= 14500; time += 1000) {
+    emit(time, supported)
+    await tick(10)
+  }
+  emit(14799, supported)
+  assert.equal(store.state, 'candidate_bad')
+  emit(14800, supported)
+  assert.equal(store.state, 'bad')
+  await tick(50)
+  store.stopEvaluation()
+  const relevant = store.evaluationResult.events.filter(event => event.action === 'face_support')
+  assert.deepEqual(relevant.map(event => event.kind).join(','), 'state,state,confirmed,reminder')
+  await store.endSession()
+})
+
+test('store records each yawn and reminds on the third within the cooldown window', async () => {
+  const point = (x, y, visibility = .99) => ({ x, y, z: 0, visibility, presence: visibility })
+  const pose = Array.from({ length: 33 }, () => point(0, 0, 0))
+  pose[0] = point(.5, .35); pose[11] = point(.35, .6); pose[12] = point(.65, .6)
+  const baseline = loader()('src/domain/posture.ts').observe(pose, 640, 480, 'front').features
+  const { store, emit } = storeHarness({ yawnAvailable: true })
+  await store.updateSettings({ yawnEnabled: true })
+  store.profiles = [{
+    id: 'test-camera:front', cameraId: 'test-camera', view: 'front', aspect: 4 / 3,
+    side: baseline.side, createdAt: 1000, sampleCount: 40, featureVersion: 2, poseModel: 'lite', baseline,
+  }]
+  await store.startCamera()
+  const closed = { jawOpen: .1, lipRatio: .1 }
+  const open = { jawOpen: .8, lipRatio: .4 }
+  emit(100, pose, null, closed)
+  assert.equal(store.startEvaluation({
+    participant: 'P01', device: 'PC01', revision: 'test', position: 'front',
+    light: 'normal', mode: 'scripted', bypassCooldown: true,
+  }), true)
+  for (const start of [1000, 3000, 5000, 7000]) {
+    emit(start, pose, null, closed)
+    for (let elapsed = 200; elapsed <= 1200; elapsed += 200) emit(start + elapsed, pose, null, open)
+    emit(start + 1300, pose, null, closed)
+  }
+  assert.equal(store.yawnCount, 4)
+  assert.equal(store.session.reminders.filter(event => event.kind === 'yawn').length, 1)
+  assert.equal(store.restOpen, false)
+  store.stopEvaluation()
+  assert.equal(store.evaluationResult.events.filter(event => event.kind === 'yawn').length, 4)
+  assert.equal(store.evaluationResult.events.filter(event => event.kind === 'yawn_reminder').length, 1)
+  await store.endSession()
 })
