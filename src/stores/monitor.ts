@@ -8,6 +8,7 @@ import { DEMO_FEATURES, demoCalibration } from '@/lib/demo'
 import { calibrateHeadPose } from '@/lib/head-pose'
 import { checkNeckExerciseMatch, summarizePerformance, type LightingReport, type NeckExerciseStep } from '@/lib/lighting'
 import { BlinkTracker } from '@/domain/blink'
+import { FatigueTracker, type FatigueEstimate } from '@/domain/fatigue'
 import { YawnTracker, YAWN_REMINDER_COUNT, YAWN_WINDOW_MS } from '@/domain/yawn'
 import { EvaluationRecorder, type ActionLabel, type EvaluationRun, type EvaluationSetup } from '@/domain/evaluation'
 import { detectInversion, ALIEN_MESSAGE, InversionTracker } from '@/domain/fun'
@@ -76,6 +77,8 @@ export const useMonitorStore = defineStore('monitor', () => {
   const blinkStatus = ref('开启眨眼参考后开始采集')
   const blinkTracker = new BlinkTracker()
   const yawnTracker = new YawnTracker()
+  const fatigueTracker = new FatigueTracker()
+  const fatigueEstimate = shallowRef<FatigueEstimate | null>(null)
   const yawnAvailable = ref(false)
   const yawnCount = ref(0)
   const yawnHasSignal = ref(false)
@@ -337,6 +340,8 @@ export const useMonitorStore = defineStore('monitor', () => {
     lastValidVertical.headPitch = lastValidVertical.headTilt = lastValidVertical.neckHeight = null
     blinkTracker.reset()
     yawnTracker.reset()
+    fatigueTracker.reset()
+    fatigueEstimate.value = null
     yawnCount.value = 0
     yawnHasSignal.value = false
     blinkFaceMissing = true
@@ -464,6 +469,9 @@ export const useMonitorStore = defineStore('monitor', () => {
       yawnCount.value = yawnTracker.recentCount(now)
       if (now - lastFrame > 450) yawnHasSignal.value = false
     }
+    if (settings.value.fatigueEnabled && settings.value.view === 'front' && yawnAvailable.value && phase.value === 'monitoring') {
+      fatigueEstimate.value = fatigueTracker.snapshot(now, yawnTracker.recentCount(now))
+    }
     if (headPose.value && now - headPose.value.observedAt > 1500) headPose.value = null
     const gap = Math.max(0, (now - lastTick) / 1000)
     const dt = Math.min(gap, 1.5)
@@ -532,7 +540,12 @@ export const useMonitorStore = defineStore('monitor', () => {
     }))
     camera = active
     try {
-      const result = await active.open(settings.value.cameraId, settings.value.cameraFacingMode, settings.value.blinkEnabled, settings.value.fps, settings.value.modelPreference, settings.value.headPoseEnabled, settings.value.lowLightBoost, settings.value.yawnEnabled)
+      const current = settings.value
+      const result = await active.open(
+        current.cameraId, current.cameraFacingMode, current.blinkEnabled, current.fps,
+        current.modelPreference, current.headPoseEnabled, current.lowLightBoost, current.yawnEnabled,
+        current.fatigueEnabled && current.view === 'front',
+      )
       if (generation !== token) { active.close(); return }
       cameraId.value = result.cameraId
       stream.value = active.stream ? markRaw(active.stream) : null
@@ -830,10 +843,13 @@ export const useMonitorStore = defineStore('monitor', () => {
       if (funTracker.update(detectInversion(frame.landmarks, frame.width, frame.height), frame.timestamp)) showFun()
     }
     if (settings.value.blinkEnabled && blinkAvailable.value && phase.value === 'monitoring') handleBlink(frame.blink, frame.timestamp)
-    if (settings.value.yawnEnabled && yawnAvailable.value && phase.value === 'monitoring') {
+    const fatigueEnabled = settings.value.fatigueEnabled && settings.value.view === 'front'
+    if ((settings.value.yawnEnabled || fatigueEnabled) && yawnAvailable.value && phase.value === 'monitoring') {
       const signal = frame.yawn ?? null
+      if (fatigueEnabled) fatigueTracker.update(frame.eyeClosure ?? null, signal !== null, frame.timestamp)
       yawnHasSignal.value = signal !== null
-      if (yawnTracker.update(signal, frame.timestamp)) {
+      const detected = yawnTracker.update(signal, frame.timestamp)
+      if (detected && settings.value.yawnEnabled) {
         yawnCount.value = yawnTracker.recentCount(frame.timestamp)
         evaluation?.recordYawn('yawn', state.value, '检测到一次哈欠', receivedAt)
         if (yawnCount.value >= YAWN_REMINDER_COUNT && !pomodoroOnBreak.value) {
@@ -874,6 +890,8 @@ export const useMonitorStore = defineStore('monitor', () => {
     resetFun()
     calibrationStart = performance.now()
     yawnTracker.reset()
+    fatigueTracker.reset()
+    fatigueEstimate.value = null
     yawnHasSignal.value = false
     yawnCount.value = 0
     calibrationBuffer = []
@@ -1067,7 +1085,7 @@ export const useMonitorStore = defineStore('monitor', () => {
   async function updateSettings(partial: Partial<Settings>): Promise<boolean> {
     const next = storage.sanitizeSettings({ ...settings.value, ...partial })
     if (camera) camera.lowLightBoost = next.lowLightBoost
-    const needsRestart = next.view !== settings.value.view || next.cameraId !== settings.value.cameraId || next.cameraFacingMode !== settings.value.cameraFacingMode || next.blinkEnabled !== settings.value.blinkEnabled || next.yawnEnabled !== settings.value.yawnEnabled || next.headPoseEnabled !== settings.value.headPoseEnabled || next.modelPreference !== settings.value.modelPreference || next.fps !== settings.value.fps
+    const needsRestart = next.view !== settings.value.view || next.cameraId !== settings.value.cameraId || next.cameraFacingMode !== settings.value.cameraFacingMode || next.blinkEnabled !== settings.value.blinkEnabled || next.yawnEnabled !== settings.value.yawnEnabled || next.fatigueEnabled !== settings.value.fatigueEnabled || next.headPoseEnabled !== settings.value.headPoseEnabled || next.modelPreference !== settings.value.modelPreference || next.fps !== settings.value.fps
     if (needsRestart && (running.value || phase.value === 'paused' || busy.value)) await endSession()
     const breakChanged = next.sitMinutes !== settings.value.sitMinutes || next.breakEnabled !== settings.value.breakEnabled
     const pomodoroDurationChanged = next.pomodoroFocusMinutes !== settings.value.pomodoroFocusMinutes
@@ -1298,7 +1316,7 @@ export const useMonitorStore = defineStore('monitor', () => {
     demo, demoPose, stream, landmarks, frameWidth, frameHeight, quality, inferenceMs, engine, poseModel, devices,
     calibrationProgress, calibrationSamples, feature, channels, deviation, session, today, elapsed, profile,
     continuousSeconds, headPoseAvailable, headPose, headPoseDelta, blinkRate, blinkAvailable, blinkCount, blinkObservedSeconds, blinkStatus, toast, restOpen, restRemaining, restKind, stateLabel, stateColor,
-    yawnAvailable, yawnCount, yawnStatus,
+    yawnAvailable, yawnCount, yawnStatus, fatigueEstimate,
     eyeCareActive, lighting, performanceStats, evalMetrics, exerciseActive, exerciseStep, exerciseProgress, debugMode, testActionTag, telemetryCount,
     evaluationActive, evaluationBlind, evaluationMark, evaluationMarkCount, evaluationResult, evaluationExported,
     startEvaluation, toggleEvaluationMark, stopEvaluation, exportEvaluationRun,

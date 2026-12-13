@@ -1,7 +1,7 @@
 import { FaceLandmarker, FilesetResolver, PoseLandmarker } from '@mediapipe/tasks-vision'
 import { readHeadPose } from '@/lib/head-pose'
 import { visionPlan } from '@/lib/vision-options'
-import { readBlinkScore } from '@/domain/blink'
+import { readBilateralClosure, readBlinkScore } from '@/domain/blink'
 import { readYawnSignal, type YawnSignal } from '@/domain/yawn'
 import type { HeadPose, Landmark, PoseModelPreference, VisionReply } from '@/domain/types'
 
@@ -21,8 +21,9 @@ let faceFrameWarning = false
 let blinkEnabled = false
 let headPoseEnabled = false
 let yawnEnabled = false
+let fatigueEnabled = false
 
-async function initialize(data: { assets: string; blink: boolean; headPose?: boolean; yawn?: boolean; preference?: PoseModelPreference }) {
+async function initialize(data: { assets: string; blink: boolean; headPose?: boolean; yawn?: boolean; fatigue?: boolean; preference?: PoseModelPreference }) {
   pose?.close()
   face?.close()
   pose = null
@@ -31,7 +32,8 @@ async function initialize(data: { assets: string; blink: boolean; headPose?: boo
   faceFrameWarning = false
   blinkEnabled = data.blink === true
   headPoseEnabled = data.headPose === true
-  yawnEnabled = data.yawn === true
+  fatigueEnabled = data.fatigue === true
+  yawnEnabled = data.yawn === true || fatigueEnabled
   const plan = visionPlan(data.preference ?? 'auto', blinkEnabled, headPoseEnabled, yawnEnabled)
   // This is an ES module Worker: the classic loader does not publish ModuleFactory here.
   const files = await FilesetResolver.forVisionTasks(data.assets + 'wasm', true)
@@ -98,6 +100,7 @@ scope.onmessage = async (event: MessageEvent) => {
     const landmarks: Landmark[] = result.landmarks[0] ?? []
     let blink: number | null = null
     let yawn: YawnSignal | null = null
+    let eyeClosure: number | null = null
     let headPose: HeadPose | null = null
     let faceInferenceMs: number | null = null
     const poseInferenceMs = performance.now() - begin
@@ -108,6 +111,7 @@ scope.onmessage = async (event: MessageEvent) => {
         faceInferenceMs = performance.now() - faceStart
         const categories = faceResult.faceBlendshapes[0]?.categories ?? []
         if (blinkEnabled) blink = readBlinkScore(faceResult.faceLandmarks[0], categories)
+        if (fatigueEnabled) eyeClosure = readBilateralClosure(faceResult.faceLandmarks[0], categories)
         if (yawnEnabled) yawn = readYawnSignal(faceResult.faceLandmarks[0], categories, bitmap.width, bitmap.height)
         if (headPoseEnabled) headPose = readHeadPose(faceResult.facialTransformationMatrixes[0], faceResult.faceLandmarks[0], landmarks[0], data.timestamp)
       } catch (error) {
@@ -116,7 +120,7 @@ scope.onmessage = async (event: MessageEvent) => {
         faceFrameWarning = true
       }
     }
-    scope.postMessage({ type: 'frame', timestamp: data.timestamp, landmarks, width: bitmap.width, height: bitmap.height, blink, yawn, headPose, faceTimestamp: headPose ? data.timestamp : null, poseInferenceMs, faceInferenceMs, inferenceMs: performance.now() - begin })
+    scope.postMessage({ type: 'frame', timestamp: data.timestamp, landmarks, width: bitmap.width, height: bitmap.height, blink, yawn, eyeClosure, headPose, faceTimestamp: headPose ? data.timestamp : null, poseInferenceMs, faceInferenceMs, inferenceMs: performance.now() - begin })
   } catch {
     scope.postMessage({ type: 'error', message: '识别过程遇到问题。结束本次监测后重新开始。' })
   } finally { processing = false; bitmap.close() }

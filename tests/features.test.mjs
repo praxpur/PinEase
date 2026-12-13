@@ -155,3 +155,49 @@ test('yawn: rejects short, interrupted and unarmed opening, counts one full cycl
   assert.equal(tracker.recentCount(3600), 1)
   assert.equal(tracker.recentCount(303400), 0)
 })
+
+const { FatigueTracker } = await sourceModule('../src/domain/fatigue.ts')
+const { readBilateralClosure } = await sourceModule('../src/domain/blink.ts')
+
+test('fatigue: bilateral closure uses the lesser eye score so a wink is not strong closure', () => {
+  const points = []
+  points[33] = { x: .4, y: .5 }; points[263] = { x: .6, y: .5 }
+  const categories = [
+    { categoryName: 'eyeBlinkLeft', score: .96 },
+    { categoryName: 'eyeBlinkRight', score: .2 },
+  ]
+  assert.equal(readBilateralClosure(points, categories), .2)
+})
+
+test('fatigue: requires visible eyes and mouth, combines long closures with yawns, and expires stale evidence', () => {
+  const tracker = new FatigueTracker()
+  const closeStarts = [54_000, 56_000, 58_000]
+  for (let now = 0; now <= 60_000; now += 100) {
+    const longClosure = closeStarts.some(start => now >= start && now < start + 800)
+    tracker.update(longClosure ? .95 : .15, true, now)
+    if (now === 20_000) assert.equal(tracker.snapshot(now, 0).score, null)
+  }
+  let estimate = tracker.snapshot(60_000, 0)
+  assert.equal(estimate.longClosures, 3)
+  assert.equal(estimate.closedShare, .04)
+  assert.equal(estimate.level, 'moderate')
+  estimate = tracker.snapshot(60_000, 3)
+  assert.equal(estimate.level, 'high')
+  assert.equal(estimate.eyeSeconds, 60)
+  assert.equal(estimate.mouthSeconds, 60)
+  assert.equal(tracker.snapshot(61_000, 3).score, null)
+  tracker.reset()
+  assert.equal(tracker.snapshot(61_000, 0).score, null)
+})
+
+test('fatigue: short blinks and closure interrupted by occlusion give no long closure evidence', () => {
+  const tracker = new FatigueTracker()
+  for (let now = 0; now <= 60_500; now += 100) {
+    if (now === 56_400) tracker.update(null, true, now)
+    else tracker.update(now === 55_000 || now >= 56_000 && now < 56_900 ? .95 : .15, true, now)
+  }
+  assert.equal(tracker.snapshot(60_500, 0).score, 0)
+  assert.equal(tracker.snapshot(60_500, 0).longClosures, 0)
+  tracker.update(.1, false, 60_600)
+  assert.equal(tracker.snapshot(60_600, 0).score, null)
+})

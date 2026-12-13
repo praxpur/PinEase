@@ -24,7 +24,7 @@ export class VisionCamera {
     private onLighting?: (report: LightingReport) => void,
   ) {}
 
-  async open(cameraId: string, facingMode: 'user' | 'environment', blink: boolean, fps: number, preference: PoseModelPreference = 'auto', headPose = false, lowLightBoost = true, yawn = false): Promise<{ delegate: string; model?: 'full' | 'lite'; blink: boolean; headPoseAvailable?: boolean; yawnAvailable?: boolean; warning?: string; cameraId: string }> {
+  async open(cameraId: string, facingMode: 'user' | 'environment', blink: boolean, fps: number, preference: PoseModelPreference = 'auto', headPose = false, lowLightBoost = true, yawn = false, fatigue = false): Promise<{ delegate: string; model?: 'full' | 'lite'; blink: boolean; headPoseAvailable?: boolean; yawnAvailable?: boolean; warning?: string; cameraId: string }> {
     this.closed = false
     this.lowLightBoost = lowLightBoost
     this.frameCounter = 0
@@ -70,10 +70,10 @@ export class VisionCamera {
         if (data.type === 'frame') { this.busy = false; this.onFrame(data) }
       }
       const assets = new URL(import.meta.env.BASE_URL, window.location.href).href
-      this.worker!.postMessage({ type: 'init', assets, blink, preference, headPose, yawn })
+      this.worker!.postMessage({ type: 'init', assets, blink, preference, headPose, yawn, fatigue })
     })
     if (this.closed) throw new Error('已取消启动。')
-    this.timer = window.setInterval(() => { void this.capture() }, 1000 / Math.max(fps, blink ? 15 : yawn ? 8 : 5))
+    this.timer = window.setInterval(() => { void this.capture() }, 1000 / Math.max(fps, blink || fatigue ? 15 : yawn ? 8 : 5))
     return { ...result, cameraId: track?.getSettings().deviceId ?? cameraId }
   }
 

@@ -95,3 +95,14 @@ test('worker: yawns enable face expression scores independently of blink', async
   assert.equal(w.posts.at(-1).yawn.jawOpen, .8)
   assert.ok(w.posts.at(-1).yawn.lipRatio > .28)
 })
+
+test('worker: experimental fatigue provides bilateral closure and yawn evidence with independent reminders disabled', async () => {
+  const w = workerHarness()
+  await w.scope.onmessage({ data: { type: 'init', assets: 'http://localhost/', blink: false, yawn: false, fatigue: true } })
+  assert.equal(w.faceAttempts[0].outputFaceBlendshapes, true)
+  assert.equal(w.posts.at(-1).yawnAvailable, true)
+  await w.scope.onmessage({ data: { type: 'frame', bitmap: { width: 640, height: 480, close() {} }, timestamp: 100 } })
+  assert.equal(w.posts.at(-1).eyeClosure, .8)
+  assert.equal(w.posts.at(-1).yawn.jawOpen, .8)
+  assert.equal(w.posts.at(-1).blink, null)
+})

@@ -50,6 +50,7 @@ export interface Settings {
   focusReminder: boolean
   blinkEnabled: boolean
   yawnEnabled: boolean
+  fatigueEnabled: boolean
   eyeCareAuto: boolean
   lowLightBoost: boolean
   fps: number
@@ -159,6 +160,7 @@ export interface VisionFrame {
   height: number
   blink: number | null
   yawn?: YawnSignal | null
+  eyeClosure?: number | null
   inferenceMs: number
   headPose?: HeadPose | null
   poseInferenceMs?: number
@@ -194,6 +196,7 @@ export const DEFAULT_SETTINGS: Settings = {
   focusReminder: false,
   blinkEnabled: false,
   yawnEnabled: false,
+  fatigueEnabled: false,
   eyeCareAuto: true,
   lowLightBoost: true,
   fps: 12,

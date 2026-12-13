@@ -82,6 +82,10 @@ const channelDetails = computed(() => store.displayChannels
       score: result.landmarkScore,
     }))
   : [])
+const fatigueLabels = {
+  waiting: '正在积累观察', insufficient: '观察不足', low: '疲劳迹象较少',
+  moderate: '观察到一些疲劳迹象', high: '疲劳迹象较多',
+} as const
 const heading = computed(() => store.phase === 'idle' ? '坐姿监测' : store.demo ? '演示监测' : store.phase === 'paused' ? '监测已暂停' : store.phase === 'ready' ? '准备校准' : store.phase === 'calibrating' ? '正在校准参考坐姿' : store.phase === 'loading' ? '正在准备' : '坐姿监测')
 const statusDescription = computed(() => {
   if (store.phase === 'idle') return '先用几秒钟建立你的参考坐姿，之后坐姿持续偏离时才会提醒。'
@@ -162,6 +166,17 @@ const statusDescription = computed(() => {
           <p v-else-if="!store.headPoseDelta">当前人脸不清晰或未匹配，暂不可判断。</p>
           <p v-else>相对参考：俯仰 {{ store.headPoseDelta.pitch.toFixed(0) }}° · 左右转动 {{ store.headPoseDelta.yaw.toFixed(0) }}° · 歪斜 {{ store.headPoseDelta.roll.toFixed(0) }}°</p>
           <p>角度方向及效果待真人验证，不触发提醒。</p>
+        </div>
+        <div v-if="store.settings.fatigueEnabled && !store.demo" class="head-pose-info">
+          <strong>疲劳迹象（实验）</strong>
+          <p v-if="store.settings.view !== 'front'">请切换到正面模式。</p>
+          <p v-else-if="store.phase !== 'monitoring'">开始监测并完成校准后估算。</p>
+          <p v-else-if="!store.yawnAvailable">人脸模型暂不可用。</p>
+          <template v-else>
+            <p>{{ fatigueLabels[store.fatigueEstimate?.level ?? 'waiting'] }}<template v-if="store.fatigueEstimate?.score != null"> · {{ store.fatigueEstimate.score }} / 100</template></p>
+            <p v-if="store.fatigueEstimate?.score != null">近 1 分钟长闭眼 {{ store.fatigueEstimate.longClosures }} 次 · 近 5 分钟哈欠 {{ store.fatigueEstimate.yawns }} 次</p>
+            <p v-else-if="store.fatigueEstimate">眼部已观察 {{ store.fatigueEstimate.eyeSeconds }} 秒 · 嘴部已观察 {{ store.fatigueEstimate.mouthSeconds }} 秒</p>
+          </template>
         </div>
         <p v-if="store.phase === 'calibrating'" class="sample-note">已收集 {{ store.calibrationSamples }} 个有效样本</p>
         <div v-else-if="store.phase === 'ready'" class="setup-note"><Info :size="18" /><p>{{ store.settings.view === 'front' ? '让鼻子、双耳与双肩进入画面，舒适地坐好后开始校准。' : '让摄像头看清同一侧的鼻子、耳朵与肩膀，舒适地坐好后开始校准。' }}</p></div>
