@@ -7,14 +7,14 @@ PinEase V1.0（程序版本 1.0.0）是一款在设备本地运行的坐姿与�
 ```powershell
 git clone https://github.com/praxpur/PinEase.git
 cd PinEase
-npm.cmd ci
-npm.cmd run dev
+pnpm install --frozen-lockfile
+pnpm dev
 ```
 
 启动桌面端开发环境（需本机已配置 Rust 与 Windows WebView2）：
 
 ```powershell
-npm.cmd run desktop:run
+pnpm desktop:run
 ```
 
 ## 界面与操作入口
@@ -102,7 +102,7 @@ npm.cmd run desktop:run
 6. 将 JSON 集中到一个目录，在项目目录运行下方命令。命令接受一个或多个 JSON 或目录。输出包括可阅读报告、逐动作对账、人工真值表和程序事件表。
 
 ```powershell
-npm.cmd run evaluate -- ".\评测数据" --out ".\评测结果"
+pnpm evaluate ".\评测数据" --out ".\评测结果"
 ```
 
 打开 `report.md` 查看各类别及时识别率、覆盖率和误提醒率，`cases.csv` 查哪次动作提前、迟报、漏报或混淆，`report.json` 查看每轮混淆矩阵、离座及性能数据。默认 6 秒保持时，及时窗口为动作开始后 5.75–9 秒且动作仍在持续，0.25 秒用于人工标注误差。算法确认和实际提醒分别统计。实时性能按有效返回结果统计，覆盖率按有效结果持续时间计算，每帧最多覆盖 500 ms；无标签时段不用于真假判断。哈欠专项按每个完整张嘴到闭嘴的事件计分，和姿态保持规则分别统计。报告列出哈欠命中、说话／喝水对照误触发及休息提醒次数。合成回归和冒烟测试用于检查采集与算分，真人数据用于评价识别效果。
@@ -183,28 +183,28 @@ tests/                          Node 单元测试与视觉加载冒烟页
 ### 网页端测试与构建
 
 ```powershell
-npm.cmd test
-npm.cmd run type-check
-npm.cmd run build
-npm.cmd run preview -- --host 127.0.0.1
+pnpm test
+pnpm type-check
+pnpm build
+pnpm preview --host 127.0.0.1
 ```
 
-`dist/` 为静态部署目录，包含页面、Worker、模型与 WASM。需要重新拉取模型与 WASM 时运行 `npm.cmd run prepare:assets`。
+`dist/` 为静态部署目录，包含页面、Worker、模型与 WASM。需要重新拉取模型与 WASM 时运行 `pnpm prepare:assets`。
 
 ### Windows 桌面版（Tauri v2）
 
 ```powershell
-npm.cmd run test:rust
-npm.cmd run desktop:run
-npm.cmd run build:desktop
+pnpm test:rust
+pnpm desktop:run
+pnpm build:desktop
 ```
 
 - `desktop:run`：启动 Vite 开发服务并拉起 Tauri 桌面窗口。
 - `build:desktop`：执行类型检查、前端生产构建并编译打包 Windows 桌面端：
   - 单文件便携版主程序：`src-tauri/target/release/PinEase.exe`
   - Windows x64 NSIS 安装包：`src-tauri/target/release/bundle/nsis/PinEase_1.0.0_x64-setup.exe`
-- 桌面图标由 `public/icon.svg` 自动生成，运行 `npm.cmd run build:icon` 可单独更新图标资源。
-- 打包前从系统托盘退出运行中的 PinEase，避免 Windows 占用旧可执行文件。关闭窗口默认最小化到托盘，系统锁定或休眠时自动暂停，退出托盘会先保存会话。仅需编译便携程序时，可运行 `npm.cmd run tauri -- build --no-bundle`。
+- 桌面图标由 `public/icon.svg` 自动生成，运行 `pnpm build:icon` 可单独更新图标资源。
+- 打包前从系统托盘退出运行中的 PinEase，避免 Windows 占用旧可执行文件。关闭窗口默认最小化到托盘，系统锁定或休眠时自动暂停，退出托盘会先保存会话。仅需编译便携程序时，可运行 `pnpm tauri build --no-bundle`。
 
 ## 版权与参考说明
 

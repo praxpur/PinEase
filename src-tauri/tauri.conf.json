@@ -5,9 +5,9 @@
   "version": "1.0.0",
   "identifier": "cn.pinease.desktop",
   "build": {
-    "beforeDevCommand": "npm run dev",
+    "beforeDevCommand": "pnpm run dev",
     "devUrl": "http://localhost:5180",
-    "beforeBuildCommand": "npm run build-only",
+    "beforeBuildCommand": "pnpm run build-only",
     "frontendDist": "../dist"
   },
   "app": {

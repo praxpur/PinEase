@@ -10,7 +10,7 @@ const binName = process.platform === 'win32' ? 'tauri.cmd' : 'tauri'
 const localTauriBin = path.join(root, 'node_modules', '.bin', binName)
 
 if (!existsSync(localTauriBin)) {
-  console.error('Missing @tauri-apps/cli binary in node_modules/.bin. Run `npm install` first.')
+  console.error('Missing @tauri-apps/cli binary in node_modules/.bin. Run `pnpm install` first.')
   process.exit(1)
 }
 

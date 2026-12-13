@@ -83,12 +83,13 @@ async function inputFiles(inputs) {
 
 async function main(args) {
   if (!args.length || args.includes('--help')) {
-    console.log('用法: npm run evaluate -- <评测 JSON 或目录> [更多 JSON 或目录] [--out <输出目录>]')
+    console.log('用法: pnpm evaluate <评测 JSON 或目录> [更多 JSON 或目录] [--out <输出目录>]')
     return
   }
   const inputs = []
   let outputDir = null
   for (let index = 0; index < args.length; index++) {
+    if (args[index] === '--') continue
     if (args[index] === '--out') {
       if (!args[index + 1] || args[index + 1].startsWith('--') || outputDir) throw new Error('--out 需要指定一个输出目录。')
       outputDir = args[++index]
